@@ -12,7 +12,10 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class PublishContentJob implements ShouldQueue
@@ -365,6 +368,53 @@ class PublishContentJob implements ShouldQueue
             }
         }
 
+        $this->deleteLocalVideoIfAllPlatformsPublished($integrations, $platformPostIds, $effectiveVideoUrl);
+
         Log::info("Publish selesai untuk ContentPost #{$this->post->id}. Berhasil ke: ".implode(', ', $publishedPlatforms));
+    }
+
+    /**
+     * Hapus file video lokal di storage publik jika seluruh platform sosmed yang terintegrasi berhasil terbit.
+     *
+     * @param  Collection<int, SocialIntegration>  $integrations
+     * @param  array<string, mixed>  $platformPostIds
+     */
+    protected function deleteLocalVideoIfAllPlatformsPublished($integrations, array $platformPostIds, ?string $effectiveVideoUrl): void
+    {
+        if ($this->post->media_type === 'carousel' || $integrations->isEmpty()) {
+            return;
+        }
+
+        $allPublished = $integrations->every(
+            fn (SocialIntegration $integration): bool => ! empty($platformPostIds[$integration->platform])
+        );
+
+        if (! $allPublished) {
+            return;
+        }
+
+        $candidateUrls = array_unique(array_filter([
+            $this->post->video_url,
+            $effectiveVideoUrl,
+        ]));
+
+        foreach ($candidateUrls as $url) {
+            $path = parse_url($url, PHP_URL_PATH) ?: $url;
+
+            if (! str_contains($path, '/storage/videos/') && ! str_starts_with($path, 'videos/')) {
+                continue;
+            }
+
+            $relativePath = 'videos/'.basename($path);
+
+            try {
+                if (Storage::disk('public')->exists($relativePath)) {
+                    Storage::disk('public')->delete($relativePath);
+                    Log::info("Auto-delete: File video lokal dihapus setelah berhasil terbit ke semua platform: {$relativePath}");
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Auto-delete: Gagal menghapus file video lokal {$relativePath}: {$e->getMessage()}");
+            }
+        }
     }
 }
