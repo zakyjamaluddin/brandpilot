@@ -65,52 +65,58 @@ class ApifyChecker
     }
 
     /**
-     * Ambil 1 video TikTok terbaru non-pinned via Apify sebagai fallback darurat.
+     * Ambil daftar video TikTok terbaru non-pinned via Apify sebagai fallback darurat.
      *
-     * @return array{
+     * @return array<int, array{
      *     post_id: string,
      *     caption: string,
      *     video_url: string,
      *     direct_download_url: ?string,
+     *     cover_url: ?string,
      *     is_carousel: bool,
      *     images: array,
      *     posted_at: Carbon,
      *     source: string
-     * }|null
+     * }>
      */
-    public function getLatestNonPinnedPost(string $profileUrl, ?Team $team = null): ?array
+    public function getLatestNonPinnedPosts(string $profileUrl, ?Team $team = null, int $limit = 8): array
     {
         $token = $this->resolveToken($team);
 
         if (! $token) {
             Log::warning('ApifyChecker: Tidak ada Apify Token yang tersedia.');
 
-            return null;
+            return [];
         }
 
         if (! $this->canMakeCall()) {
             Log::warning('ApifyChecker: Circuit breaker aktif. Batas harian ('.self::DAILY_CALL_LIMIT.' call) telah tercapai untuk mengamankan kuota gratis bulanan.');
 
-            return null;
+            return [];
         }
 
         try {
-            $items = $this->fetchItems($token, $profileUrl, 5);
+            $items = $this->fetchItems($token, $profileUrl, $limit);
             $this->incrementCallCount();
 
             if (empty($items)) {
-                return null;
+                return [];
             }
 
+            $posts = [];
+            $seenIds = [];
+
             foreach ($items as $item) {
-                if ($this->isPinned($item)) {
+                if (! is_array($item) || $this->isPinned($item)) {
                     continue;
                 }
 
                 $id = (string) ($item['id'] ?? $item['videoId'] ?? '');
-                if ($id === '') {
+                if ($id === '' || isset($seenIds[$id])) {
                     continue;
                 }
+
+                $seenIds[$id] = true;
 
                 $videoUrl = $item['videoUrl'] ?? ($item['webVideoUrl'] ?? '');
                 $caption = $item['text'] ?? ($item['desc'] ?? '');
@@ -129,7 +135,7 @@ class ApifyChecker
                     }
                 }
 
-                return [
+                $posts[] = [
                     'post_id' => $id,
                     'caption' => (string) $caption,
                     'video_url' => (string) $videoUrl,
@@ -141,11 +147,33 @@ class ApifyChecker
                     'source' => 'apify',
                 ];
             }
+
+            return $posts;
         } catch (Throwable $e) {
             Log::error('ApifyChecker Exception: '.$e->getMessage());
         }
 
-        return null;
+        return [];
+    }
+
+    /**
+     * Ambil 1 video TikTok terbaru non-pinned via Apify sebagai fallback darurat.
+     *
+     * @return array{
+     *     post_id: string,
+     *     caption: string,
+     *     video_url: string,
+     *     direct_download_url: ?string,
+     *     cover_url: ?string,
+     *     is_carousel: bool,
+     *     images: array,
+     *     posted_at: Carbon,
+     *     source: string
+     * }|null
+     */
+    public function getLatestNonPinnedPost(string $profileUrl, ?Team $team = null): ?array
+    {
+        return $this->getLatestNonPinnedPosts($profileUrl, $team)[0] ?? null;
     }
 
     protected function fetchItems(string $token, string $profileUrl, int $limit): array

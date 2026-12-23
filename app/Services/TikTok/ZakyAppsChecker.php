@@ -15,25 +15,26 @@ class ZakyAppsChecker
     protected string $endpoint = 'https://tiktok-downloader.zakyapps.my.id/api/v1/user/latest';
 
     /**
-     * Ambil 1 video TikTok terbaru non-pinned via microservice Zaky Apps.
+     * Ambil daftar video TikTok terbaru non-pinned via microservice Zaky Apps.
      *
-     * @return array{
+     * @return array<int, array{
      *     post_id: string,
      *     caption: string,
      *     video_url: string,
      *     direct_download_url: ?string,
+     *     cover_url: ?string,
      *     is_carousel: bool,
      *     images: array,
      *     posted_at: Carbon,
      *     source: string
-     * }|null
+     * }>
      */
-    public function getLatestNonPinnedPost(string $profileUrl): ?array
+    public function getLatestNonPinnedPosts(string $profileUrl, int $count = 8): array
     {
         $cleanUsername = ltrim($this->extractUsername($profileUrl) ?? '', '@');
 
         if ($cleanUsername === '') {
-            return null;
+            return [];
         }
 
         try {
@@ -44,11 +45,11 @@ class ZakyAppsChecker
                 ->post($this->endpoint, [
                     'username' => $cleanUsername,
                     'url' => $profileUrl,
-                    'count' => 5,
+                    'count' => $count,
                 ]);
 
             if (! $response->successful() || ! ($response->json('ok') ?? false)) {
-                return null;
+                return [];
             }
 
             $json = $response->json();
@@ -56,6 +57,8 @@ class ZakyAppsChecker
 
             // Mendukung respons berbentuk daftar video/post atau objek tunggal
             $items = $data['videos'] ?? ($data['posts'] ?? (isset($data[0]) ? $data : [$data]));
+            $posts = [];
+            $seenIds = [];
 
             foreach ($items as $item) {
                 if (! is_array($item)) {
@@ -73,9 +76,11 @@ class ZakyAppsChecker
 
                 $postId = (string) ($item['id'] ?? $item['post_id'] ?? $item['video_id'] ?? '');
 
-                if ($postId === '') {
+                if ($postId === '' || isset($seenIds[$postId])) {
                     continue;
                 }
+
+                $seenIds[$postId] = true;
 
                 $isCarousel = ($item['type'] ?? '') === 'carousel' || ! empty($item['images']) || ! empty($item['slides']);
 
@@ -88,7 +93,7 @@ class ZakyAppsChecker
                     $postedAt = Carbon::parse($item['create_time']);
                 }
 
-                return [
+                $posts[] = [
                     'post_id' => $postId,
                     'caption' => (string) ($item['caption'] ?? $item['title'] ?? ''),
                     'video_url' => $item['url'] ?? $item['video_url'] ?? "https://www.tiktok.com/@{$cleanUsername}/video/{$postId}",
@@ -101,12 +106,32 @@ class ZakyAppsChecker
                 ];
             }
 
-            return null;
+            return $posts;
         } catch (Throwable $e) {
             Log::notice('ZakyAppsChecker belum tersedia / error: '.$e->getMessage());
 
-            return null;
+            return [];
         }
+    }
+
+    /**
+     * Ambil 1 video TikTok terbaru non-pinned via microservice Zaky Apps.
+     *
+     * @return array{
+     *     post_id: string,
+     *     caption: string,
+     *     video_url: string,
+     *     direct_download_url: ?string,
+     *     cover_url: ?string,
+     *     is_carousel: bool,
+     *     images: array,
+     *     posted_at: Carbon,
+     *     source: string
+     * }|null
+     */
+    public function getLatestNonPinnedPost(string $profileUrl): ?array
+    {
+        return $this->getLatestNonPinnedPosts($profileUrl)[0] ?? null;
     }
 
     /**
